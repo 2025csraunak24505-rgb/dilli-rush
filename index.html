@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Auto Wala: Dilli Rush</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#1b1020;font-family:Georgia,'Times New Roman',serif;color:#fff3d6;touch-action:none}
+canvas{display:block}
+#hud{position:fixed;top:0;left:0;right:0;display:flex;justify-content:space-between;padding:14px 18px;pointer-events:none;font-size:20px;text-shadow:0 2px 6px #000}
+#hud b{font-size:30px;color:#ffc531}
+#zone{position:fixed;top:30%;left:0;right:0;text-align:center;font-size:44px;font-style:italic;opacity:0;transition:opacity .8s;pointer-events:none;text-shadow:0 3px 14px #000}
+#menu{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(27,16,32,.82);text-align:center;padding:20px}
+#menu h1{font-size:clamp(38px,8vw,84px);margin:0;color:#ffc531;line-height:1}
+#menu p{max-width:520px;font-size:18px;line-height:1.5}
+#menu button{font:inherit;font-size:24px;padding:12px 34px;border:0;border-radius:6px;background:#1f8a4c;color:#fff;cursor:pointer;margin-top:10px}
+#menu button:focus-visible{outline:3px solid #ffc531}
+#touch{position:fixed;bottom:14px;left:0;right:0;display:flex;justify-content:space-between;padding:0 14px;pointer-events:none}
+#touch div{display:flex;gap:10px;pointer-events:auto}
+#touch span{width:64px;height:64px;border-radius:50%;background:rgba(255,243,214,.22);display:flex;align-items:center;justify-content:center;font-size:22px;user-select:none}
+@media (hover:hover) and (pointer:fine){#touch{display:none}}
+</style>
+</head>
+<body>
+<div id="hud"><div>Fare <b id="fare">₹0</b></div><div id="loc"></div><div id="hp"></div><div><b id="spd">0</b> km/h</div></div>
+<div id="zone"></div>
+<div id="touch"><div><span data-k="left">◀</span><span data-k="right">▶</span></div><div><span data-k="h">📢</span><span data-k="brake">▼</span><span data-k="gas">▲</span></div></div>
+<div id="menu">
+  <h1>Auto Wala: Dilli Rush</h1>
+  <p id="msg">Drive your green-yellow auto from Lal Qila through Chandni Chowk, past Jama Masjid and Connaught Place, all the way to India Gate. Grab ₹ coins, dodge cows, cars and walkers.<br><br>A / D or ◀ ▶ steer · W / ▲ faster · S / ▼ brake · Space honk</p>
+  <button id="go">Start driving</button>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), R=Math.random, rp=a=>a[R()*a.length|0], clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const Z=[
+ {n:'Lal Qila (Red Fort)',h:9,sky:0xe8894a,c:[0xb5533c,0xc9805a,0xa8442f,0xd9a066],arch:0xa83a2a},
+ {n:'Chandni Chowk',h:5.5,sky:0xd9703c,c:[0xd98a4a,0x8fb6a0,0xe0b94f,0xc96a6a,0x7b9bc4,0xe6a1b8],arch:0xc9a24a},
+ {n:'Jama Masjid',h:7,sky:0x9b6fa8,c:[0xcfa68a,0xb7664a,0xe3c9a0,0x9c4a3a],arch:0xb7664a},
+ {n:'Connaught Place',h:10,sky:0x3f6fa8,c:[0xf0e6d2,0xe9dcc4,0xf5efe2],arch:0xf0e6d2},
+ {n:'India Gate',h:11,sky:0x24335c,c:[0xd8c9a8,0xc9b68f,0xe5d9bd],arch:0xc8a77a}];
+const L=40, ZL=12, zoneIdx=i=>Math.floor(i/ZL)%Z.length, zoneOf=i=>Z[zoneIdx(i)];
+
+// ---------- renderer / scene ----------
+const rd=new THREE.WebGLRenderer({antialias:true});
+rd.setPixelRatio(Math.min(devicePixelRatio,2));rd.setSize(innerWidth,innerHeight);
+rd.shadowMap.enabled=true;rd.toneMapping=THREE.ACESFilmicToneMapping;rd.toneMappingExposure=1.15;
+document.body.prepend(rd.domElement);
+const scene=new THREE.Scene();scene.background=new THREE.Color(0xe8894a);scene.fog=new THREE.Fog(0xe8894a,25,230);
+const cam=new THREE.PerspectiveCamera(65,innerWidth/innerHeight,.1,400);
+addEventListener('resize',()=>{rd.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()});
+scene.add(new THREE.HemisphereLight(0xffd9a0,0x40284a,.95));
+const sun=new THREE.DirectionalLight(0xffb870,1.1);sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);
+Object.assign(sun.shadow.camera,{left:-30,right:30,top:40,bottom:-40,near:1,far:140});scene.add(sun,sun.target);
+
+// ---------- textures ----------
+const mk=(w,h,f)=>{const c=document.createElement('canvas');c.width=w;c.height=h;f(c.getContext('2d'),w,h);const t=new THREE.CanvasTexture(c);t.anisotropy=4;return t};
+const hex=c=>'#'+c.toString(16).padStart(6,'0');
+const facM={};
+const facade=col=>facM[col]||(facM[col]=new THREE.MeshStandardMaterial({roughness:.9,map:mk(256,512,(g,w,h)=>{
+ g.fillStyle=hex(col);g.fillRect(0,0,w,h);
+ for(let y=22;y<h-20;y+=64)for(let x=16;x<w-16;x+=56){g.fillStyle=R()<.45?'#ffd37a':'#2a1f1a';g.fillRect(x,y,34,40);g.fillStyle='rgba(0,0,0,.35)';g.fillRect(x-4,y+44,42,8)}
+ g.fillStyle='rgba(0,0,0,.14)';for(let i=0;i<260;i++)g.fillRect(R()*w,R()*h,2,R()*24)})}));
+const names=['JALEBI WALA','PARATHE WALI GALI','KARIM\'S','NATRAJ BHALLE','SHARMA SWEETS','SILVER JEWELLERS','SPICE MARKET','ATTAR BAZAAR','MOBILE HUB','SAREE PALACE','DELHI CHAAT','DRY FRUITS'];
+const signMats=names.map((n,i)=>new THREE.MeshBasicMaterial({map:mk(256,64,g=>{g.fillStyle=['#c62828','#1565c0','#2e7d32','#f9a825','#6a1b9a'][i%5];g.fillRect(0,0,256,64);g.strokeStyle='#fff';g.lineWidth=4;g.strokeRect(3,3,250,58);g.fillStyle='#fff';g.font='bold 24px sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(n,128,34)})}));
+const roadT=mk(256,256,(g,w,h)=>{g.fillStyle='#3a3638';g.fillRect(0,0,w,h);for(let i=0;i<2500;i++){g.fillStyle=`rgba(${R()*90|0},${R()*90|0},${R()*90|0},.3)`;g.fillRect(R()*w,R()*h,2,2)}});
+const glowT=mk(64,64,g=>{const r=g.createRadialGradient(32,32,0,32,32,32);r.addColorStop(0,'rgba(255,220,140,1)');r.addColorStop(1,'rgba(255,160,60,0)');g.fillStyle=r;g.fillRect(0,0,64,64)});
+const coinT=mk(64,64,g=>{g.fillStyle='#ffc531';g.beginPath();g.arc(32,32,31,0,7);g.fill();g.fillStyle='#8a5a00';g.font='bold 40px serif';g.textAlign='center';g.textBaseline='middle';g.fillText('₹',32,34)});
+
+// ---------- shared geometry/materials ----------
+const box=new THREE.BoxGeometry(1,1,1),plane=new THREE.PlaneGeometry(1,1),cyl=new THREE.CylinderGeometry(1,1,1,14),sph=new THREE.SphereGeometry(1,16,10);
+const matC={};const M=(c,e)=>matC[c+'_'+e]||(matC[c+'_'+e]=new THREE.MeshStandardMaterial({color:c,roughness:.7,emissive:e||0}));
+const groundM=new THREE.MeshStandardMaterial({color:0x6b4a38,roughness:1}),roadM=new THREE.MeshStandardMaterial({map:roadT,roughness:.95}),dashM=new THREE.MeshBasicMaterial({color:0xf3ecd2});
+const wireM=new THREE.LineBasicMaterial({color:0x151015}),glowM=new THREE.SpriteMaterial({map:glowT,blending:THREE.AdditiveBlending,depthWrite:false}),coinM=new THREE.MeshBasicMaterial({map:coinT});
+function B(w,h,d,c,x,y,z,p,e,sh=true){const m=new THREE.Mesh(box,M(c,e));m.scale.set(w,h,d);m.position.set(x,y,z);m.castShadow=sh;p.add(m);return m}
+function W(r,x,y,z,p,wd=.3){const m=new THREE.Mesh(cyl,M(0x151515));m.scale.set(r,wd,r);m.rotation.z=Math.PI/2;m.position.set(x,y,z);m.castShadow=true;p.add(m);return m}
+
+// ---------- the auto ----------
+const auto=new THREE.Group(),wheels=[];
+B(1.8,.8,2.8,0x1f8a4c,0,.85,.1,auto);B(1.2,.7,1,0x1f8a4c,0,.8,-1.7,auto);B(1.7,.8,.1,0x9fd8f0,0,1.7,-1.1,auto).rotation.x=-.25;
+B(2,.12,2.7,0xffc531,0,2.45,.5,auto);B(1.7,.1,.5,0x111111,0,2.5,-.9,auto);
+[[-.95,-1],[.95,-1],[-.95,1.7],[.95,1.7]].forEach(p=>B(.08,1.4,.08,0x222222,p[0],1.75,p[1],auto));
+B(1.6,.7,.4,0x2a2a2a,0,1.4,1.5,auto);
+wheels.push(W(.38,0,.38,-1.9,auto),W(.38,-.95,.38,1.2,auto),W(.38,.95,.38,1.2,auto));
+B(.35,.25,.2,0xfff2b0,0,.95,-2.2,auto,0xffe08a);B(.25,.12,.05,0xff2a2a,-.7,.9,1.52,auto,0xff2020);B(.25,.12,.05,0xff2a2a,.7,.9,1.52,auto,0xff2020);
+const hl=new THREE.SpotLight(0xffe2a8,2.4,70,.55,.6);hl.position.set(0,1.1,-2.1);hl.target.position.set(0,0,-30);auto.add(hl,hl.target);
+auto.position.set(0,0,0);scene.add(auto);
+
+// ---------- world chunks ----------
+const chunks=new Map(),obs=[],coins=[];
+function arch(g,z,i){const h=z.h,H=11;B(2.4,H,2.4,z.arch,-(h+1.6),H/2,0,g);B(2.4,H,2.4,z.arch,h+1.6,H/2,0,g);B(2*h+7.2,2.8,2.8,z.arch,0,H,0,g);
+ if(zoneIdx(i)===0)for(let k=-h-3;k<=h+3;k+=1.8)B(1,1,1,z.arch,k,H+1.9,0,g);
+ else{const d=new THREE.Mesh(sph,M(0xd8b24a,0x2a1a00));d.scale.set(2.6,2.6,2.6);d.position.set(0,H+1.4,0);g.add(d)}}
+function build(i){
+ const z=zoneOf(i),g=new THREE.Group();g.position.z=-i*L;const h=z.h;
+ const gr=new THREE.Mesh(plane,groundM);gr.rotation.x=-Math.PI/2;gr.scale.set(240,L,1);gr.position.set(0,-.03,-L/2);gr.receiveShadow=true;g.add(gr);
+ const r=new THREE.Mesh(plane,roadM);r.rotation.x=-Math.PI/2;r.scale.set(2*h,L,1);r.position.set(0,0,-L/2);r.receiveShadow=true;g.add(r);
+ if(h>7)for(let k=0;k<4;k++)B(.18,.02,3,0xf3ecd2,0,.02,-k*10-5,g,0,false);
+ for(const s of[-1,1])for(let k=0;k<4;k++){
+  const d=7+R()*3,ht=rp([12,16,22,28]),m=new THREE.Mesh(box,facade(rp(z.c)));
+  m.scale.set(10,ht,d);m.position.set(s*(h+d/2+.3),ht/2,-k*10-5);m.castShadow=true;g.add(m);
+  const sg=new THREE.Mesh(plane,rp(signMats));sg.scale.set(7,1.75,1);sg.position.set(s*(h+.4),2.8+R()*2,-k*10-5);sg.rotation.y=-s*Math.PI/2;g.add(sg);
+  if(zoneIdx(i)===1||zoneIdx(i)===0)B(8,.15,1.6,rp([0xc62828,0x1565c0,0xf9a825,0x2e7d32]),s*(h+.8),2.4,-k*10-5,g);
+  if(zoneIdx(i)===2&&k===1&&i%ZL===3){const q=new THREE.Mesh(sph,M(0xe6e0cf,0x1a1608));q.scale.set(4.5,4.5,4.5);q.position.set(s*(h+d/2),ht+1,-k*10-5);g.add(q);B(1,12,1,0xb7664a,s*(h+d+2),ht+4,-k*10-5,g)}
+ }
+ for(const s of[-1,1]){B(.2,5,.2,0x222222,s*(h-.4),2.5,-L/2,g);const sp=new THREE.Sprite(glowM);sp.scale.set(5,5,1);sp.position.set(s*(h-.4),5.2,-L/2);g.add(sp)}
+ for(let k=0;k<3;k++){const pts=[],y=8+R()*3,zz=-R()*L;for(let t=0;t<=10;t++){const x=-h+t*h/5;pts.push(new THREE.Vector3(x,y-Math.sin(t/10*Math.PI)*1.2,zz+R()*.4))}
+  const ln=new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts),wireM);g.add(ln)}
+ if(i%ZL===0&&i>0)arch(g,z,i);
+ scene.add(g);chunks.set(i,g);
+ if(i>=2){const n=1+(R()*(h>7?3:2)|0);for(let k=0;k<n;k++)spawn(-i*L-R()*L,h);
+  const cx=(R()*2-1)*(h-2);for(let k=0;k<5;k++){const c=new THREE.Mesh(cyl,coinM);c.scale.set(.6,.08,.6);c.rotation.x=Math.PI/2;c.position.set(cx,1.2,-i*L-5-k*3);scene.add(c);coins.push(c)}}
+}
+function spawn(zz,h){
+ const t=rp(['car','car','cow','rick','ped']),g=new THREE.Group(),x=(R()*2-1)*(h-1.8);let o={g,t,vx:0,vz:0,w:2,d:4};
+ if(t==='car'){const c=rp([0xeeeeee,0xb71c1c,0x1a237e,0x263238,0xf9a825]);B(2,.9,4.2,c,0,.8,0,g);B(1.7,.7,2.2,0x223344,0,1.5,.2,g);B(.4,.2,.05,0xff2020,-.7,.9,2.1,g,0xff2020);B(.4,.2,.05,0xff2020,.7,.9,2.1,g,0xff2020);[[-1,-1.3],[1,-1.3],[-1,1.3],[1,1.3]].forEach(p=>W(.4,p[0],.4,p[1],g));o.vz=7+R()*5}
+ else if(t==='cow'){B(1.1,1,2.2,0xf1ece0,0,1.2,0,g);B(.6,.6,.8,0xd9d2c0,0,1.7,-1.4,g);for(const a of[-.4,.4])for(const b of[-.8,.8])B(.15,.8,.15,0xd9d2c0,a,.4,b,g);B(.5,.4,.5,0x6b4a38,.3,1.6,.2,g);o={...o,w:1.3,d:2.4}}
+ else if(t==='rick'){B(1.4,.15,2.2,0xc62828,0,1.9,.3,g);B(1.2,.6,.9,0x1565c0,0,.9,.4,g);B(.3,.8,.3,0x4a2a1a,0,1.4,-.9,g);W(.5,-.6,.5,.9,g,.12);W(.5,.6,.5,.9,g,.12);W(.5,0,.5,-1,g,.12);o={...o,w:1.6,d:3,vz:3}}
+ else{B(.5,1.1,.4,rp([0xe0b94f,0xc62828,0x1565c0,0xffffff]),0,1,0,g);const hd=new THREE.Mesh(sph,M(0xc68a5a));hd.scale.set(.28,.28,.28);hd.position.y=1.8;g.add(hd);o={...o,w:.8,d:.8,vx:(R()<.5?-1:1)*1.6}}
+ g.position.set(x,0,zz);scene.add(g);o.h=h;obs.push(o);
+}
+function ensure(ci){for(let i=Math.max(0,ci-2);i<=ci+7;i++)if(!chunks.has(i))build(i);
+ for(const[i,g]of chunks)if(i<ci-2){g.traverse(o=>{if(o.isLine)o.geometry.dispose()});scene.remove(g);chunks.delete(i)}}
+
+// ---------- state ----------
+let running=false,spd=0,hp=3,fare=0,inv=0,shake=0,lastZ=-1,tZ=0;const keys={},clock=new THREE.Clock(),skyT=new THREE.Color();
+addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=1;if(e.key===' '){e.preventDefault();horn()}});addEventListener('keyup',e=>keys[e.key.toLowerCase()]=0);
+document.querySelectorAll('[data-k]').forEach(b=>{const k=b.dataset.k;b.onpointerdown=()=>{keys[k]=1;if(k==='h')horn()};b.onpointerup=b.onpointerleave=()=>keys[k]=0});
+let AC;function horn(){try{AC=AC||new AudioContext();const o=AC.createOscillator(),g=AC.createGain();o.type='sawtooth';o.frequency.value=390;g.gain.value=.12;o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+.35)}catch(e){}}
+function banner(t){const e=$('zone');e.textContent=t;e.style.opacity=1;clearTimeout(tZ);tZ=setTimeout(()=>e.style.opacity=0,2400)}
+function start(){obs.forEach(o=>scene.remove(o.g));obs.length=0;coins.forEach(c=>scene.remove(c));coins.length=0;chunks.forEach(g=>scene.remove(g));chunks.clear();
+ auto.position.set(0,0,0);auto.rotation.set(0,0,0);spd=0;hp=3;fare=0;inv=0;lastZ=-1;running=true;$('menu').style.display='none';ensure(0)}
+$('go').onclick=start;
+function hit(){if(inv>0)return;hp--;inv=1.6;spd*=.25;shake=.6;if(hp<=0){running=false;$('msg').innerHTML='Trip over. You earned <b>₹'+fare+'</b> and drove '+((-auto.position.z)/1000).toFixed(2)+' km.';$('go').textContent='Drive again';$('menu').style.display='flex'}}
+
+function update(dt){
+ const ci=Math.max(0,Math.floor(-auto.position.z/L)),z=zoneOf(ci),h=z.h,zi=Math.floor(ci/ZL);
+ if(zi!==lastZ){lastZ=zi;banner(z.n);skyT.set(z.sky)}
+ const up=keys.gas||keys.w||keys.arrowup,dn=keys.brake||keys.s||keys.arrowdown,tgt=up?34:dn?6:22;
+ spd+=(tgt-spd)*Math.min(1,dt*(tgt<spd?2.5:1));
+ const st=((keys.left||keys.a||keys.arrowleft)?-1:0)+((keys.right||keys.d||keys.arrowright)?1:0);
+ auto.position.x=clamp(auto.position.x+st*dt*(7+spd*.15),-(h-1.2),h-1.2);auto.position.z-=spd*dt;
+ auto.rotation.y+=(-st*.18-auto.rotation.y)*Math.min(1,dt*8);auto.rotation.z+=(-st*.06-auto.rotation.z)*Math.min(1,dt*6);
+ wheels.forEach(w=>w.rotation.x-=0);auto.children.forEach(c=>{});
+ inv=Math.max(0,inv-dt);auto.visible=inv<=0||((inv*12|0)%2===0);
+ const px=auto.position.x,pz=auto.position.z;
+ for(let k=obs.length-1;k>=0;k--){const o=obs[k];o.g.position.z-=o.vz*dt;o.g.position.x+=o.vx*dt;
+  if(o.t==='ped'&&Math.abs(o.g.position.x)>o.h-1.5)o.vx*=-1;
+  if(o.g.position.z>pz+25){scene.remove(o.g);obs.splice(k,1);continue}
+  if(Math.abs(o.g.position.x-px)<(o.w+1.8)/2&&Math.abs(o.g.position.z-pz)<(o.d+3)/2)hit()}
+ for(let k=coins.length-1;k>=0;k--){const c=coins[k];c.rotation.z+=dt*4;
+  if(c.position.z>pz+15){scene.remove(c);coins.splice(k,1)}
+  else if(Math.abs(c.position.x-px)<1.4&&Math.abs(c.position.z-pz)<2){fare+=20;scene.remove(c);coins.splice(k,1)}}
+ ensure(ci);
+ scene.background.lerp(skyT,dt*.7);scene.fog.color.copy(scene.background);
+ shake=Math.max(0,shake-dt);const sk=shake*.6;
+ cam.position.set(px*.7+(R()-.5)*sk,3.9+(R()-.5)*sk,pz+8.5);cam.lookAt(px*.9,1.6,pz-12);
+ cam.fov=65+spd*.35;cam.updateProjectionMatrix();
+ sun.position.set(px+30,50,pz+20);sun.target.position.set(px,0,pz-10);
+ $('fare').textContent='₹'+(fare+Math.floor(-pz/50));$('spd').textContent=Math.round(spd*1.6);$('loc').textContent=z.n;$('hp').textContent='♥'.repeat(hp)+'♡'.repeat(3-hp);
+}
+ensure(0);cam.position.set(0,4,9);cam.lookAt(0,1.5,-10);
+(function frame(){requestAnimationFrame(frame);const dt=Math.min(clock.getDelta(),.05);if(running)update(dt);else if(!chunks.size)ensure(0);rd.render(scene,cam)})();
+</script>
+</body>
+</html>
